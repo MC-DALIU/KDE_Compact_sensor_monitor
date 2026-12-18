@@ -9,7 +9,7 @@ import QtQuick
 import org.kde.ksysguard.sensors as Sensors
 
 /*!
-    One sensor, kept alive and probed.
+    One sensor and its last value.
 
     \c Sensors.Sensor asks the statistics daemon for a sensor once, when its id is
     set, and then never again. That is not enough for hardware that comes and goes
@@ -27,22 +27,41 @@ import org.kde.ksysguard.sensors as Sensors
       matches it against a sensor id (the models included, and Plasma's own system
       monitor) silently fails to notice.
 
-    So this wrapper probes instead, and does not depend on that signal at all: every
-    \c probeInterval it subscribes to the sensor again, which makes `Sensor` request
-    the metadata, and the metadata either arrives (the sensor exists) or it does
-    not (it is gone). While a probe is running the previous value stays on screen,
-    so nothing flickers; a probe that times out marks the sensor as gone and the
-    value becomes "--".
+    Whether the sensor is still there therefore has to come from elsewhere: main.qml
+    asks the daemon for the metadata of all configured sensors (see `aliveMap`
+    there) and hands the answer down as \c aliveMap. Nothing here re-subscribes.
+
+    Re-subscribing is what this file used to do, on a timer, by toggling
+    \c enabled or by reassigning the id - and both are traps:
+
+    * every change of the id makes `ksystemstats` keep one more subscription for
+      the assigned id and never drop the old one, and every subscription shows up
+      as another duplicate entry in the `newSensorData` payload of every update;
+    * every `subscribe()` also makes libksysguard's `SensorDaemonInterface` append
+      the id to its `subscribedSensors` list and never remove it. When
+      `ksystemstats` restarts, the client re-subscribes that whole list, and the
+      daemon keeps one `valueChanged` connection per entry: after a few hours the
+      list holds thousands of copies per sensor and the frames sent to plasmashell
+      grow to tens of thousands of entries, pinning it at 100 % CPU.
+
+    The subscription must therefore be made once and then left alone, and a probe
+    that drops the last subscriber is harmful on top of that: `ksystemstats`
+    resets the sensor's value to the value it had when it was created whenever its
+    subscriber count reaches zero. For a sensor that only reports on change (a
+    battery percentage, say) that stale value sticks until the next change - which
+    is how the mouse battery in the settings showed 0 %.
 */
 QtObject {
     id: live
 
     property string sensorId: ""
     property int updateInterval: 1000
-    //! how often to check that the sensor is still there
-    property int probeInterval: 10000
-    //! how long a probe may take before the sensor counts as gone
-    property int probeTimeout: 2500
+
+    /*!
+        Sensor id -> whether the daemon still lists it, as handed over by main.qml.
+        \c null (or an id that is not in the map) means "not known to be gone".
+    */
+    property var aliveMap: null
 
     /*!
         Emitted when a new value arrives, after the properties are updated. Not
@@ -50,35 +69,16 @@ QtObject {
     */
     signal valueReceived()
 
-    //! what the Sensor object is subscribed to; differs from sensorId mid-probe
+    //! what the Sensor object is subscribed to; only ever set when the id changes
     property string subscribedId: ""
+
     //! whether the daemon still knows this sensor
-    property bool alive: true
-    //! true while a probe is waiting for the metadata
-    property bool probing: false
-    property double probeDeadline: 0
+    readonly property bool alive: !(live.aliveMap && live.aliveMap[live.sensorId] === false)
 
     readonly property var sensor: Sensors.Sensor {
         sensorId: live.subscribedId
         updateRateLimit: Math.max(100, live.updateInterval)
         onValueChanged: live.valueReceived()
-    }
-
-    /*!
-        A second subscription that exists only while a probe runs.
-
-        Re-subscribing has to unsubscribe first (the daemon would otherwise get a
-        duplicate subscription every probe), but when the last client unsubscribes
-        `SensorProperty` resets the value to the sensor's initial value - a driver
-        that only reports on change then reads that value until the hardware changes
-        again, which is how a returned device ended up showing 0 %. Holding this
-        subscription for the duration of the probe keeps the count above zero, so
-        the value survives.
-    */
-    readonly property var pin: Sensors.Sensor {
-        sensorId: live.subscribedId
-        enabled: false
-        updateRateLimit: 60000
     }
 
     readonly property int status: sensor.status
@@ -89,64 +89,60 @@ QtObject {
     readonly property bool ready: sensor.status === Sensors.Sensor.Ready
 
     /*!
-        What to draw: the last value while a probe is running, nothing at all once
-        the sensor is known to be gone.
+        What to draw: nothing at all once the sensor is known to be gone.
     */
-    readonly property bool displayReady: live.alive && (live.ready || live.probing)
+    readonly property bool displayReady: live.alive && live.ready
     readonly property string displayText: live.displayReady ? live.formattedValue : ""
 
-    function beginProbe() {
-        if (live.sensorId.length === 0) {
+    //! guards against doing the same re-subscribe twice for one presence change
+    property double lastResubscribe: 0
+
+    /*!
+        Subscribe again when the daemon has (re)listed this sensor.
+
+        A sensor that did not exist yet when the widget subscribed - the mouse
+        battery, whose kernel module loads a few seconds after the session starts -
+        was never subscribed at all: `ksystemstats` did not know it, so the initial
+        subscribe was silently dropped and `Sensor` stayed in the Loading state
+        forever, showing "--" although the daemon had the sensor later. The same
+        happens when a device is unplugged and plugged back in: the daemon drops
+        the subscription when the sensor goes away and never renews it.
+
+        So when the presence probe reports the sensor has appeared (alive went
+        false -> true, or the first presence answer arrived while it was still not
+        ready), subscribe once more. This is deliberately not periodic: doing it
+        on every probe is what leaked the subscription list in libksysguard and
+        made the frames explode after a daemon restart.
+    */
+    function resubscribe() {
+        if (Date.now() - live.lastResubscribe < 1000 || live.subscribedId.length === 0) {
             return;
         }
-        live.probing = true;
-        live.probeDeadline = Date.now() + live.probeTimeout;
-        // keep one subscription alive across the unsubscribe below
-        live.pin.enabled = true;
+        live.lastResubscribe = Date.now();
         live.sensor.enabled = false;
-        live.subscribedId = "";
-        live.subscribedId = live.sensorId;
         live.sensor.enabled = true;
     }
 
-    function endProbe(found) {
-        if (found !== live.alive && live.sensorId.length > 0) {
-            // one line per plug/unplug: the journal then says what happened
-            console.log("Compact Monitor: " + live.sensorId
-                        + (found ? " is back" : " is gone"));
+    onAliveChanged: {
+        if (live.alive) {
+            live.resubscribe();
         }
-        live.alive = found;
-        live.probing = false;
-        live.pin.enabled = false;
     }
 
-    // a different sensor starts with a clean slate
-    onSensorIdChanged: {
-        live.subscribedId = live.sensorId;
-        live.alive = true;
-        live.probing = false;
-    }
+    //! whether the first presence answer has been seen for this sensor
+    property bool presenceSeen: false
 
-    Component.onCompleted: live.subscribedId = live.sensorId
-
-    property var probeTimer: Timer {
-        // faster while the sensor is missing, so it comes back quickly
-        interval: live.alive ? live.probeInterval : Math.max(3000, live.probeInterval / 3)
-        repeat: true
-        running: live.sensorId.length > 0 && !live.probing
-        onTriggered: live.beginProbe()
-    }
-
-    property var probeWatch: Timer {
-        interval: 250
-        repeat: true
-        running: live.probing
-        onTriggered: {
-            if (live.ready) {
-                live.endProbe(true);
-            } else if (Date.now() > live.probeDeadline) {
-                live.endProbe(false);
+    onAliveMapChanged: {
+        if (live.aliveMap !== null && !live.presenceSeen) {
+            live.presenceSeen = true;
+            if (live.alive && !live.ready) {
+                live.resubscribe();
             }
         }
     }
+
+    // a different sensor starts with a clean slate
+    onSensorIdChanged: live.subscribedId = live.sensorId
+
+    Component.onCompleted: live.subscribedId = live.sensorId
 }

@@ -11,6 +11,25 @@
 
 ## [未发布]
 
+## [1.4.1] - 2026-12-18
+
+### 修复
+
+- **传感器探测不再反复重订阅，改用 daemon 的元数据接口。** 以前每 10 秒对每个传感器切一次 `enabled`
+  （先退订再订阅）来确认它还活着，但 `libksysguard` 的 `SensorDaemonInterface` 每次 `subscribe()`
+  都会把 id 追加进一个只增不减的 `subscribedSensors` 列表；`ksystemstats` 一重启，客户端就会把整张
+  列表重订一遍，daemon 为每一条记录一条 `valueChanged` 连接——开几个小时之后，每帧发给 plasmashell 的
+  `newSensorData` 里同一个传感器重复上万次（实测 5.5 小时后 89 575 条/帧），plasmashell 直接 100% CPU。
+  另外探测退订到 0 个订阅者时，daemon 会把传感器值重置成创建时的初始值，像鼠标电量这种只在变化时才上报的
+  传感器就会一直停在 0%（正是之前「鼠标电量时不时 0%」的原因）。
+  现在 `main.qml` 每 10 秒用一次 `busctl` 调 `org.kde.ksystemstats1.sensors()` 查所有传感器是否还在，
+  结果以 `sensorAlive` 传给各处；`LiveSensor` 不再周期性重订阅，也不再有「探测期间保留旧值」的辅助逻辑。
+  只在**传感器真的出现/回来时**（`alive` 由 false 变 true，或第一次存在性回答到达时它还不是 Ready）补订阅
+  一次——否则开机时小部件先于鼠标电量模块订阅、之后该传感器才出现，`Sensor` 会永远停在 Loading，面板
+  一直显示 `--`（而设置页因为重新创建了 Sensor 能正常显示）。实测：稳定状态下无订阅/退订调用；
+  负载稳定为 46 条/帧（原先 15 730 → 89 575 且持续增长）；`ksystemstats` 重启后不再爆炸；
+  plasmashell 与 ksystemstats 的 CPU 回到 1–2% / 0.4%。
+
 ## [1.4.0] - 2026-11-27
 
 ### 新增
@@ -145,7 +164,8 @@
 - 悬停提示、点击展开的弹窗视图、可配置的刷新间隔、间距与分隔符
 - 中文界面；中英文文档
 
-[未发布]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.4.0...HEAD
+[未发布]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.1.0...v1.2.0

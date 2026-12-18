@@ -23,6 +23,8 @@ Item {
 
     //! handed over by main.qml: { "<encoded rule>": message }
     property var placeholderContents: ({})
+    //! handed over by main.qml: sensor id -> whether the daemon still lists it
+    property var sensorAlive: null
 
     readonly property var sensorIds: Plasmoid.configuration.sensorIds
     readonly property bool isEmpty: !rep.sensorIds || rep.sensorIds.length === 0
@@ -98,6 +100,7 @@ Item {
         sensorLabels: Plasmoid.configuration.sensorLabels
         sensorColors: Plasmoid.configuration.sensorColors
         sensorShowLabels: Plasmoid.configuration.sensorShowLabels
+        sensorAlive: rep.sensorAlive
         placeholders: rep.placeholderRules
         placeholderContents: rep.placeholderContents
     }

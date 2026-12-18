@@ -12,6 +12,31 @@ the version the widget reports to Plasma.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-18
+
+### Fixed
+
+- **Sensor probing no longer re-subscribes; sensor presence comes from the daemon's metadata method.**
+  The probe used to toggle each sensor's `enabled` every 10 seconds (unsubscribe, then subscribe again)
+  to check that it is still there. But libksysguard's `SensorDaemonInterface` appends the id to a
+  `subscribedSensors` list on every `subscribe()` and never removes it, and when `ksystemstats` restarts
+  the client re-subscribes that whole list; the daemon keeps one `valueChanged` connection per entry, so
+  after a few hours every `newSensorData` frame sent to plasmashell listed the same sensor tens of
+  thousands of times (measured: 89 575 entries per frame after 5.5 hours) and plasmashell sat at 100 %
+  CPU. On top of that, when a probe dropped the last subscriber the daemon reset the sensor's value to
+  the value it had when it was created - a sensor that only reports on change, like a mouse battery,
+  then stuck at 0 % (the "mouse battery sometimes shows 0 %" bug).
+  `main.qml` now asks `org.kde.ksystemstats1.sensors()` for the metadata of all configured sensors once
+  every 10 seconds via `busctl` and passes the answer down as `sensorAlive`; `LiveSensor` no longer
+  re-subscribes periodically, and the "keep the last value while probing" helper is gone. It only
+  subscribes once more when a sensor actually appears or comes back (`alive` goes false -> true, or the
+  first presence answer arrives while it is still not ready) - otherwise a sensor that did not exist yet
+  when the widget subscribed at session start (the mouse battery, whose kernel module loads later) stays
+  in the Loading state forever and the panel shows `--`, while the settings page, which creates fresh
+  `Sensor` objects, shows the value. Measured: no subscribe/unsubscribe calls while steady, 46 entries per
+  frame (was 15 730 -> 89 575 and growing), no blow-up when `ksystemstats` is restarted, and plasmashell /
+  ksystemstats back at about 1-2 % / 0.4 % CPU.
+
 ## [1.4.0] - 2026-11-27
 
 ### Added
@@ -176,7 +201,8 @@ First public release. Repository: <https://github.com/MC-DALIU/KDE_Compact_senso
   separator
 - Chinese user interface; English and Chinese documentation
 
-[Unreleased]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/MC-DALIU/KDE_Compact_sensor_monitor/compare/v1.1.0...v1.2.0

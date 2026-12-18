@@ -30,6 +30,8 @@ Item {
     property var sensorLabels: []
     property var sensorColors: []
     property var sensorShowLabels: []    //! the placeholder areas and what they currently show, interleaved below
+    //! sensor id -> whether the daemon still lists it; null means "all alive"
+    property var sensorAlive: null
     property var placeholders: []
     property var placeholderContents: ({})
     /*!
@@ -267,6 +269,7 @@ Item {
                     bold: view.bold
                     textColor: view.textColor
                     updateInterval: view.updateInterval
+                    sensorAlive: view.sensorAlive
                     placeholderContents: view.placeholderContents
                     placeholderHeight: view.textBlockHeight
                 }
@@ -298,6 +301,7 @@ Item {
                     bold: view.bold
                     textColor: view.textColor
                     updateInterval: view.updateInterval
+                    sensorAlive: view.sensorAlive
                     placeholderContents: view.placeholderContents
                     placeholderHeight: view.textBlockHeight
                 }
@@ -350,6 +354,7 @@ Item {
                 bold: view.bold
                 textColor: view.textColor
                 updateInterval: view.updateInterval
+                sensorAlive: view.sensorAlive
                 placeholderContents: view.placeholderContents
                 placeholderHeight: view.textBlockHeight
             }

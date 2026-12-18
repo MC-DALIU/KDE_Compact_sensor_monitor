@@ -54,10 +54,12 @@ PlasmoidItem {
 
     compactRepresentation: CompactRepresentation {
         placeholderContents: root.placeholderContents
+        sensorAlive: root.sensorAlive
     }
 
     fullRepresentation: FullRepresentation {
         placeholderContents: root.placeholderContents
+        sensorAlive: root.sensorAlive
     }
 
     toolTipMainText: I18n.text("紧凑监视器")
@@ -104,6 +106,147 @@ PlasmoidItem {
 
             sensorId: modelData
             updateInterval: Math.max(500, Plasmoid.configuration.updateInterval)
+            aliveMap: root.sensorAlive
+        }
+    }
+
+    // ---------------------------------------------------------- sensor presence
+
+    /*!
+        Which of the configured sensors the daemon currently knows about.
+
+        Without this the widget cannot tell a sensor that is simply quiet from one
+        whose hardware went away: libksysguard's `Sensor` keeps showing the last
+        value and the daemon's `sensorRemoved` signal carries a broken id (see
+        LiveSensor.qml).
+
+        Asking the daemon for the metadata of all configured sensors answers that
+        without touching any subscription. This used to be a per-sensor
+        unsubscribe/subscribe probe living in LiveSensor, but that called
+        `subscribe()` on every probe: libksysguard's `SensorDaemonInterface`
+        appends the id to a `subscribedSensors` list on every subscribe and never
+        removes it, so after a `ksystemstats` restart the whole accumulated list
+        gets re-subscribed and the daemon keeps one `valueChanged` connection per
+        entry - tens of thousands of duplicate readings per frame and plasmashell
+        at 100 % CPU. It also dropped the subscriber count to zero on a regular
+        basis, which makes the daemon reset the sensor's value to the value it was
+        created with (a battery that only reports on change then reads 0 % until
+        it changes again). One `busctl` call for all sensors every interval costs
+        a few milliseconds and neither leaks nor resets anything.
+    */
+    property var sensorAlive: ({})
+    property bool presenceReading: false
+    property double presenceDeadline: 0
+    property string probedIdsKey: ""
+
+    readonly property int presenceInterval: 10000
+    //! how long a `busctl` call may take before the next probe is allowed
+    readonly property int presenceTimeout: 5000
+    /*!
+        No probe before the applet has settled: a probe started while it is still
+        being built gets its `busctl` process torn down before it can answer (see
+        the timer below).
+    */
+    readonly property double presenceStartDelay: Date.now() + 5000
+
+    function probeSensorPresence() {
+        if (root.presenceReading || Date.now() < root.presenceStartDelay) {
+            return;
+        }
+        const ids = root.sensorIds || [];
+        if (ids.length === 0) {
+            if (Object.keys(root.sensorAlive).length > 0) {
+                root.sensorAlive = ({});
+            }
+            root.probedIdsKey = "";
+            return;
+        }
+        const quoted = [];
+        for (let i = 0; i < ids.length; ++i) {
+            quoted.push(ShellUtils.quote(String(ids[i])));
+        }
+        root.probedIdsKey = ids.join("\n");
+        root.presenceReading = true;
+        root.presenceDeadline = Date.now() + root.presenceTimeout;
+        presenceReader.connectSource("busctl --user --json=short call org.kde.ksystemstats1"
+                                     + " /org/kde/ksystemstats1 org.kde.ksystemstats1 sensors as "
+                                     + ids.length + " " + quoted.join(" "));
+    }
+
+    function applySensorPresence(text) {
+        let parsed = null;
+        try {
+            parsed = JSON.parse(String(text === undefined || text === null ? "" : text));
+        } catch (error) {
+            return; // keep the previous answer; the next probe will try again
+        }
+        const present = parsed && parsed.data ? parsed.data[0] : null;
+        if (present === null || typeof present !== "object") {
+            return;
+        }
+        const ids = root.sensorIds || [];
+        const alive = {};
+        let changed = Object.keys(root.sensorAlive).length !== ids.length;
+        for (let i = 0; i < ids.length; ++i) {
+            const id = String(ids[i]);
+            alive[id] = Object.prototype.hasOwnProperty.call(present, id);
+            if (root.sensorAlive[id] !== alive[id]) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            root.sensorAlive = alive;
+        }
+    }
+
+    Plasma5Support.DataSource {
+        id: presenceReader
+
+        engine: "executable"
+        connectedSources: []
+
+        onNewData: function (source, data) {
+            if (data["exit code"] === undefined) {
+                return;
+            }
+            presenceReader.disconnectSource(source);
+            root.presenceReading = false;
+            if (data["exit code"] === 0) {
+                root.applySensorPresence(data.stdout);
+            }
+        }
+    }
+
+    /*!
+        The timer deliberately has no `triggeredOnStart`: a probe started while
+        the applet is still being finished runs before the DataSource above has
+        completed, and the source it connects is then torn down under it (its
+        process is killed before it can answer). The first tick after the full
+        interval is the first one that works, and until then every sensor counts
+        as alive, exactly as before the first probe.
+    */
+    Timer {
+        running: true
+        repeat: true
+        interval: root.presenceInterval
+        onTriggered: root.probeSensorPresence()
+    }
+
+    // a probe that never answers must not stop the next ones for good
+    Timer {
+        running: root.presenceReading
+        repeat: true
+        interval: 1000
+        onTriggered: {
+            if (Date.now() > root.presenceDeadline) {
+                root.presenceReading = false;
+            }
+        }
+    }
+
+    onSensorIdsChanged: {
+        if ((root.sensorIds || []).join("\n") !== root.probedIdsKey) {
+            root.probeSensorPresence();
         }
     }
 
@@ -324,6 +467,7 @@ PlasmoidItem {
 
             sensorId: modelData.sensorId
             updateInterval: Math.max(500, Plasmoid.configuration.updateInterval)
+            aliveMap: root.sensorAlive
             onValueReceived: root.evaluateAlert(index)
         }
     }

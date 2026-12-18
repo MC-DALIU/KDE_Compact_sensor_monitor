@@ -35,6 +35,8 @@ Item {
     property bool bold: false
     property color textColor: "white"
     property int updateInterval: 1000
+    //! sensor id -> whether the daemon still lists it; null means "all alive"
+    property var sensorAlive: null
 
     /*!
         Which sensors the daemon currently lists, by id. \c null means "not known
@@ -77,6 +79,7 @@ Item {
         bold: entryRoot.bold
         textColor: entryRoot.textColor
         updateInterval: entryRoot.updateInterval
+        aliveMap: entryRoot.sensorAlive
     }
 
     PlaceholderView {

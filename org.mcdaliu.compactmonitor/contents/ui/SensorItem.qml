@@ -58,6 +58,8 @@ RowLayout {
     property bool bold: false
     property color textColor: Kirigami.Theme.textColor
     property int updateInterval: 1000
+    //! sensor id -> whether the daemon still lists it; null means "all alive"
+    property var aliveMap: null
 
     readonly property bool hasAccent: item.accentColor.length > 0
     readonly property color accentColorValue: item.hasAccent ? item.accentColor : "transparent"
@@ -76,6 +78,7 @@ RowLayout {
         id: sensor
         sensorId: item.sensorId
         updateInterval: item.updateInterval
+        aliveMap: item.aliveMap
     }
 
     //! short name recognised from the sensor id, e.g. "CPU", "RAM", "DISK"
